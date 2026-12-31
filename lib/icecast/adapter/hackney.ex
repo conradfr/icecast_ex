@@ -182,11 +182,11 @@ if Code.ensure_loaded?(:hackney) do
     # first one ended on.
     defp read_meta_block(conn, offset, deadline) do
       with {:ok, data} <- read_body(conn, [], 0, offset + 1, deadline),
-           <<_::binary-size(offset), l, _::binary>> <- data,
+           <<_::binary-size(^offset), l, _::binary>> <- data,
            meta_length = l * 16,
            needed = offset + 1 + meta_length,
            {:ok, data} <- read_body(conn, [data], byte_size(data), needed, deadline),
-           <<_::binary-size(offset), _, meta::binary-size(meta_length), _::binary>> <- data do
+           <<_::binary-size(^offset), _, meta::binary-size(^meta_length), _::binary>> <- data do
         {:ok, meta_length, meta}
       else
         {:error, reason} -> {:error, reason}

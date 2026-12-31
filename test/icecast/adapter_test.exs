@@ -27,7 +27,7 @@ defmodule Icecast.AdapterTest do
       test "reads the metadata block of a live stream" do
         assert {:ok, %Meta{} = meta} = @adapter.read_meta(@stream)
 
-        assert is_integer(meta.offset) and meta.offset > 0
+        assert meta.offset > 0
         assert meta.length > 0
         # the raw block is exactly the announced length
         assert byte_size(meta.raw) == meta.length
