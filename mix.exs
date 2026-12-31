@@ -2,7 +2,7 @@ defmodule IcecastEx.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/conradfr/icecast_ex"
-  @version "1.0.3"
+  @version "1.0.4"
 
   def project do
     [
