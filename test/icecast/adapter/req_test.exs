@@ -21,6 +21,20 @@ defmodule Icecast.Adapter.ReqTest do
     test "do not disturb the read when they only restate the defaults" do
       assert {:ok, %Meta{}} = ReqAdapter.read_meta(@stream, retry: false, max_redirects: 5)
     end
+
+    test ":request_timeout limits a stream that keeps sending data too slowly" do
+      # each chunk arrives well within :receive_timeout, so only :request_timeout can stop the read
+      url = start_slow_stream()
+
+      {elapsed, result} =
+        :timer.tc(
+          fn -> ReqAdapter.read_meta(url, receive_timeout: 2_000, request_timeout: 300) end,
+          :millisecond
+        )
+
+      assert {:error, %Req.TransportError{reason: :timeout}} = result
+      assert elapsed in 250..1_900
+    end
   end
 
   describe "finch instance" do
@@ -67,6 +81,35 @@ defmodule Icecast.Adapter.ReqTest do
     test ":max_redirects caps the number of hops" do
       assert {:error, %Req.TooManyRedirectsError{max_redirects: 0}} =
                ReqAdapter.read_meta(@redirect, max_redirects: 0)
+    end
+  end
+
+  # Local server sending one byte of audio every 50ms, never reaching the metadata block.
+  defp start_slow_stream() do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, socket} = :gen_tcp.accept(listen)
+         {:ok, _request} = :gen_tcp.recv(socket, 0)
+         :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nicy-metaint: 16000\r\n\r\n")
+         send_slowly(socket)
+       end}
+    )
+
+    "http://127.0.0.1:#{port}/"
+  end
+
+  defp send_slowly(socket) do
+    case :gen_tcp.send(socket, "a") do
+      :ok ->
+        Process.sleep(50)
+        send_slowly(socket)
+
+      {:error, _} ->
+        :ok
     end
   end
 end

@@ -33,9 +33,12 @@ if Code.ensure_loaded?(Req) do
       retry: false,
       decode_body: false,
       cache: false,
-      receive_timeout: 5000
+      receive_timeout: 5000,
+      request_timeout: 15_000
     ]
     ```
+
+    `receive_timeout` is the maximum wait between two chunks, `request_timeout` the maximum time for the whole response.
 
     ```elixir
     # Only used when no :finch instance is configured
@@ -52,6 +55,7 @@ if Code.ensure_loaded?(Req) do
     @behaviour Icecast.Adapter
 
     @timeout 5_000
+    @request_timeout 15_000
 
     @default_opts [
       headers: [{"Icy-Metadata", "1"}],
@@ -60,7 +64,9 @@ if Code.ensure_loaded?(Req) do
       retry: false,
       decode_body: false,
       cache: false,
-      receive_timeout: @timeout
+      receive_timeout: @timeout,
+      # `receive_timeout` only limits the wait between two chunks, this limits the whole response.
+      request_timeout: @request_timeout
     ]
 
     # Only used when no :finch instance is configured. Note that Req raises if

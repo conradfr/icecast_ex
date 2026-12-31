@@ -9,9 +9,19 @@ if Code.ensure_loaded?(:hackney) do
     [
         follow_redirect: true,
         max_redirects: 5,
+        request_timeout: 15_000,
         pool: false
     ]
     ```
+
+    ### About timeouts
+
+    `connect_timeout` (8000 by default) and `recv_timeout` (5000 by default) are hackney options. `recv_timeout` only
+    limits the wait for each read, so a server sending its data very slowly never reaches it.
+
+    `request_timeout` limits the whole call, redirects included, and returns `{:error, :timeout}`. It can be set
+    to `:infinity`. It is checked before each connection and each read of the body, so a step already in progress
+    can exceed it by the duration of its own timeout.
 
     ### About pooling
 
@@ -28,7 +38,9 @@ if Code.ensure_loaded?(:hackney) do
 
     @opts_default [
       follow_redirect: true,
-      max_redirects: 5
+      max_redirects: 5,
+      # `recv_timeout` only limits the wait for each read, this limits the whole call.
+      request_timeout: 15_000
     ]
 
     @hackney_opts_default [
@@ -40,8 +52,9 @@ if Code.ensure_loaded?(:hackney) do
       {opts, hackney_opts} = Keyword.split(adapter_opts, Keyword.keys(@opts_default))
       opts = Keyword.merge(@opts_default, opts)
       hackney_opts = Keyword.merge(@hackney_opts_default, hackney_opts)
+      deadline = deadline(opts[:request_timeout])
 
-      case open_stream(url, opts, hackney_opts, 0) do
+      case open_stream(url, opts, hackney_opts, deadline, 0) do
         {:error, reason} ->
           {:error, reason}
 
@@ -52,7 +65,7 @@ if Code.ensure_loaded?(:hackney) do
                 {:error, nil}
 
               offset ->
-                case read_meta_block(conn, offset) do
+                case read_meta_block(conn, offset, deadline) do
                   {:error, reason} ->
                     {:error, reason}
 
@@ -83,14 +96,15 @@ if Code.ensure_loaded?(:hackney) do
     # into memory before the call returns. On an endless icy stream that never
     # returns. `connect/2` + `send_request/2` gives back the connection right
     # after the response headers, which is what hackney 1 used to do.
-    defp open_stream(url, opts, hackney_opts, redirect_count) do
+    defp open_stream(url, opts, hackney_opts, deadline, redirect_count) do
       with {:ok, _count} <- is_max_redirects?(redirect_count, opts),
+           :ok <- check_deadline(deadline),
            {:ok, conn} <- :hackney.connect(url, connect_opts(hackney_opts)),
            {:ok, status, headers, ^conn} <- send_request(conn, request_path(url)) do
         cond do
           status in @redirect_status ->
             :hackney.close(conn)
-            follow_redirect(url, headers, opts, hackney_opts, redirect_count)
+            follow_redirect(url, headers, opts, hackney_opts, deadline, redirect_count)
 
           status >= 200 and status < 300 ->
             {:ok, conn, headers, url}
@@ -105,12 +119,8 @@ if Code.ensure_loaded?(:hackney) do
       end
     end
 
-    # Force HTTP/1.1. hackney defaults to `[http2, http1]` and negotiates h2 over
-    # ALPN, but the h2 path is unusable here: `hackney:send_request/2` has no
-    # clause for the `{ok, Status, Headers, Body}` that `hackney_conn:request/5`
-    # returns on h2 (it raises CaseClauseError), and that reply only comes after
-    # the whole body is buffered, which never happens on an endless stream.
-    # Icy metadata is an HTTP/1.x convention anyway.
+    # Force HTTP/1.1, as Icy metadata is an HTTP/1.x convention. hackney defaults
+    # to `[http2, http1]` and would negotiate h2 over ALPN.
     defp connect_opts(hackney_opts), do: Keyword.put(hackney_opts, :protocols, [:http1])
 
     # `send_request/2` can raise rather than return an error tuple; keep
@@ -131,7 +141,7 @@ if Code.ensure_loaded?(:hackney) do
       end
     end
 
-    defp follow_redirect(url, headers, opts, hackney_opts, redirect_count) do
+    defp follow_redirect(url, headers, opts, hackney_opts, deadline, redirect_count) do
       follow? = Keyword.get(opts, :follow_redirect, @opts_default[:follow_redirect])
 
       case {follow?, get_header(headers, "location")} do
@@ -146,6 +156,7 @@ if Code.ensure_loaded?(:hackney) do
             URI.merge(url, location) |> URI.to_string(),
             opts,
             hackney_opts,
+            deadline,
             redirect_count + 1
           )
       end
@@ -169,11 +180,12 @@ if Code.ensure_loaded?(:hackney) do
     # `length * 16` bytes it announces. Metadata is usually one or two 16-byte
     # blocks, so the second pass is normally already satisfied by the chunk the
     # first one ended on.
-    defp read_meta_block(conn, offset) do
-      with {:ok, data} <- read_body(conn, [], 0, offset + 1),
+    defp read_meta_block(conn, offset, deadline) do
+      with {:ok, data} <- read_body(conn, [], 0, offset + 1, deadline),
            <<_::binary-size(offset), l, _::binary>> <- data,
            meta_length = l * 16,
-           {:ok, data} <- read_body(conn, [data], byte_size(data), offset + 1 + meta_length),
+           needed = offset + 1 + meta_length,
+           {:ok, data} <- read_body(conn, [data], byte_size(data), needed, deadline),
            <<_::binary-size(offset), _, meta::binary-size(meta_length), _::binary>> <- data do
         {:ok, meta_length, meta}
       else
@@ -184,16 +196,27 @@ if Code.ensure_loaded?(:hackney) do
 
     # Stream the body until `needed` bytes have been accumulated. Chunks are kept
     # as a reversed iodata list and flattened once, on the way out.
-    defp read_body(_conn, acc, size, needed) when size >= needed do
+    defp read_body(_conn, acc, size, needed, _deadline) when size >= needed do
       {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
     end
 
-    defp read_body(conn, acc, size, needed) do
-      case :hackney.stream_body(conn) do
-        {:ok, data} -> read_body(conn, [data | acc], size + byte_size(data), needed)
+    defp read_body(conn, acc, size, needed, deadline) do
+      with :ok <- check_deadline(deadline),
+           {:ok, data} <- :hackney.stream_body(conn) do
+        read_body(conn, [data | acc], size + byte_size(data), needed, deadline)
+      else
         :done -> {:error, :truncated}
         {:error, reason} -> {:error, reason}
       end
+    end
+
+    defp deadline(:infinity), do: :infinity
+    defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+
+    defp check_deadline(:infinity), do: :ok
+
+    defp check_deadline(deadline) do
+      if System.monotonic_time(:millisecond) < deadline, do: :ok, else: {:error, :timeout}
     end
 
     # Get the byte offset from the `icy-metaint` header.
