@@ -28,6 +28,7 @@ if Code.ensure_loaded?(Req) do
     ```elixir
     [
       headers: [{"Icy-Metadata", "1"}],
+      user_agent: "icecast_ex/{version}",
       redirect: true,
       max_redirects: 5,
       retry: false,
@@ -40,6 +41,8 @@ if Code.ensure_loaded?(Req) do
 
     `receive_timeout` is the maximum wait between two chunks, `request_timeout` the maximum time for the whole response.
 
+    Some servers refuse the default user agent of Req, hence our own `user_agent`.
+
     ```elixir
     # Only used when no :finch instance is configured
     [
@@ -50,7 +53,7 @@ if Code.ensure_loaded?(Req) do
 
     """
 
-    alias Icecast.Meta
+    alias Icecast.{Meta, MetaParser}
 
     @behaviour Icecast.Adapter
 
@@ -59,6 +62,7 @@ if Code.ensure_loaded?(Req) do
 
     @default_opts [
       headers: [{"Icy-Metadata", "1"}],
+      user_agent: @user_agent,
       redirect: true,
       max_redirects: 5,
       retry: false,
@@ -205,7 +209,7 @@ if Code.ensure_loaded?(Req) do
         <<_::binary-size(^offset), _length_byte, meta::binary-size(^length), _::binary>> ->
           {:ok,
            %Meta{
-             data: process_meta(meta),
+             data: MetaParser.parse(meta),
              offset: offset,
              length: length,
              raw: meta,
@@ -231,21 +235,6 @@ if Code.ensure_loaded?(Req) do
         _ ->
           nil
       end
-    end
-
-    # Process the binary meta data into a map.
-    defp process_meta(meta) do
-      meta
-      |> String.trim_trailing(<<0>>)
-      |> String.split(";")
-      # `parts: 2` because a value can itself contain a "=" (urls, base64...),
-      # which made the original implementation crash.
-      |> Enum.map(&String.split(&1, "=", parts: 2))
-      |> Enum.flat_map(fn
-        [k, v] -> [{k, String.trim(v, "'")}]
-        _ -> []
-      end)
-      |> Enum.into(%{})
     end
   end
 end

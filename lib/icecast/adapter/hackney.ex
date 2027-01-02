@@ -29,7 +29,7 @@ if Code.ensure_loaded?(:hackney) do
     However `pool: true`is supported.
     """
 
-    alias Icecast.Meta
+    alias Icecast.{Meta, MetaParser}
 
     @behaviour Icecast.Adapter
 
@@ -72,7 +72,7 @@ if Code.ensure_loaded?(:hackney) do
                   {:ok, meta_length, meta} ->
                     {:ok,
                      %Meta{
-                       data: process_meta(meta),
+                       data: MetaParser.parse(meta),
                        offset: offset,
                        length: meta_length,
                        raw: meta,
@@ -241,23 +241,6 @@ if Code.ensure_loaded?(:hackney) do
       Enum.find_value(headers, fn {key, value} ->
         if String.downcase(to_string(key)) == name, do: to_string(value)
       end)
-    end
-
-    # Process the binary meta data into a map.
-    defp process_meta(meta) do
-      meta
-      |> String.trim_trailing(<<0>>)
-      |> String.split(";")
-      |> Enum.flat_map(fn pair ->
-        # `parts: 2` keeps a value that contains "=" (StreamTitle='a=b') in one
-        # piece; anything that isn't a key/value pair is dropped rather than
-        # raising, so a single malformed field can't lose the whole reading.
-        case String.split(pair, "=", parts: 2) do
-          [k, v] -> [{k, String.trim(v, "'")}]
-          _ -> []
-        end
-      end)
-      |> Enum.into(%{})
     end
   end
 end
