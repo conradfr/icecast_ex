@@ -84,6 +84,61 @@ defmodule Icecast.Adapter.ReqTest do
     end
   end
 
+  describe "user agent" do
+    test "is the one of the library by default" do
+      url = start_server("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+      ReqAdapter.read_meta(url)
+
+      assert_receive {:request, request}
+      assert request =~ ~r/^user-agent: icecast_ex\/\d+\.\d+\.\d+\r$/im
+      # still sent with it
+      assert request =~ ~r/^icy-metadata: 1\r$/im
+    end
+
+    test "can be changed at call time" do
+      url = start_server("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+      ReqAdapter.read_meta(url, user_agent: "my_app/1.0")
+
+      assert_receive {:request, request}
+      assert request =~ ~r/^user-agent: my_app\/1\.0\r$/im
+    end
+  end
+
+  describe "response status" do
+    test "is returned when the server refuses the request" do
+      for {status, line} <- [{403, "403 Forbidden"}, {404, "404 Not Found"}, {503, "503 Busy"}],
+          body <- ["", "error page"] do
+        url =
+          start_server("HTTP/1.1 #{line}\r\ncontent-length: #{byte_size(body)}\r\n\r\n#{body}")
+
+        assert {:error, {:status, ^status}} = ReqAdapter.read_meta(url)
+      end
+    end
+
+    test "is not returned when there is only no metadata" do
+      url = start_server("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\naudio")
+
+      assert {:error, nil} = ReqAdapter.read_meta(url)
+    end
+  end
+
+  # Local server giving the response to one request, which is sent to the test.
+  defp start_server(response) do
+    test = self()
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+
+    spawn_link(fn ->
+      {:ok, socket} = :gen_tcp.accept(listen)
+      {:ok, request} = :gen_tcp.recv(socket, 0)
+      send(test, {:request, request})
+      :ok = :gen_tcp.send(socket, response)
+      :gen_tcp.close(socket)
+    end)
+
+    "http://127.0.0.1:#{port}/"
+  end
+
   # Local server sending one byte of audio every 50ms, never reaching the metadata block.
   defp start_slow_stream() do
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])

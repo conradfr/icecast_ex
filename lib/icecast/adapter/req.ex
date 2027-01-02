@@ -60,6 +60,9 @@ if Code.ensure_loaded?(Req) do
     @timeout 5_000
     @request_timeout 15_000
 
+    # the one of Req ("req/0.7.0") gets a 403 from some servers (SomaFM)
+    @user_agent "icecast_ex/#{Mix.Project.config()[:version]}"
+
     @default_opts [
       headers: [{"Icy-Metadata", "1"}],
       user_agent: @user_agent,
@@ -92,6 +95,10 @@ if Code.ensure_loaded?(Req) do
         |> Keyword.put(:into, &collect/2)
 
       case Req.get(url, opts) do
+        # refused by the server, its body is not a stream
+        {:ok, %Req.Response{status: status}} when status >= 400 ->
+          {:error, {:status, status}}
+
         {:ok, %Req.Response{private: %{shoutcast: acc}}} ->
           build_meta(acc)
 
